@@ -40,13 +40,12 @@ Run it with no words after it to keep typing. If you find an emergency it misses
 
 ```mermaid
 flowchart TD
-    A[Symptoms, vitals, photo] --> B{11 emergency rules}
-    B -- match --> R[Refer now<br/>AI is never asked]
-    B -- no match --> C[Read the photo]
-    C --> D[gemma3:4b on this computer]
-    D --> E{Right format?<br/>No doses, no diagnosis?}
-    E -- yes --> F[Assessment]
-    E -- no --> G[Marked DEGRADED]
+    A[Symptoms, vitals, photo] --> B[11 emergency rules]
+    B -- match --> R[Refer now. AI is never asked]
+    B -- no match --> D[AI on this computer reads it all]
+    D --> E[Check: right format, no doses, no diagnosis]
+    E -- pass --> F[Assessment]
+    E -- fail --> G[Marked DEGRADED]
     F --> H[Clinician approves, changes or rejects]
     G --> H
 ```

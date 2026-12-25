@@ -8,6 +8,7 @@ on:
       - "tests/**"
       - "evaluation/**"
       - "requirements*.txt"
+      - "pytest.ini"
       - ".github/workflows/backend.yml"
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "tests/**"
       - "evaluation/**"
       - "requirements*.txt"
+      - "pytest.ini"
       - ".github/workflows/backend.yml"
 
 jobs:
