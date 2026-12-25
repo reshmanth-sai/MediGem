@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
-import { globSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 const RULES = [

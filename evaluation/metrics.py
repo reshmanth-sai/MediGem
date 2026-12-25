@@ -1,7 +1,7 @@
 """Metrics Collector aggregating OCR confidence, image quality, completeness, and safety rates."""
 
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Any, Dict, List
 
 
 @dataclass

@@ -1,212 +1,194 @@
 # MediGem
 
-**Clinical decision support that runs entirely on local hardware.** A rural health worker photographs a lab report, an ECG strip, a prescription or a wound; MediGem checks it against deterministic emergency rules first, then runs a local model, validates the output against a schema and a safety guard, stores the case, and hands the clinician a structured assessment to sign off. No uplink is used at any point.
+An offline helper for small rural clinics. A health worker types a patient's symptoms and adds a photo: a lab report, an ECG, a prescription or a wound. **Fixed rules look for an emergency first.** Only if none is found does a small AI model on the same computer write an assessment, and a clinician decides what to do with it.
 
-[![frontend](https://github.com/reshmanth-sai/MediGem/actions/workflows/frontend.yml/badge.svg)](https://github.com/reshmanth-sai/MediGem/actions/workflows/frontend.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
+This eye chart shows how well those rules can see.
 
-**Live:** [medigem.vercel.app](https://medigem.vercel.app) · the hosted build runs the product page and an example workstation; intakes replay recorded pipeline runs because Vercel cannot host the model. Everything on screen says which mode it is in.
+<picture>
+<source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/still/eye-chart-dark.svg">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/still/eye-chart-light.svg">
+<source media="(prefers-color-scheme: dark)" srcset="docs/readme/eye-chart-dark.svg">
+<img src="docs/readme/eye-chart-light.svg" width="100%" alt="An eye chart of symptoms. Sharp, so the rules catch them: chest pain, snake bite, can't breathe, swallowed poison. Blurred, so the rules miss them: my chest feels heavy, vomiting blood, drank bleach, seene mein dard.">
+</picture>
 
-![MediGem product page](docs/screenshots/landing.webp)
+Every line was typed into the real rules, and [a test](tests/test_readme_claims.py) keeps the chart true. The last line is "chest pain" in Hindi.
 
----
+**[Try the live demo](https://medigem.vercel.app)** · [Try to break it](#try-to-break-it) · [Where it fails](#where-it-fails) · [Run it](#run-it)
 
-## What it does
+> [!WARNING]
+> Not for real patients. No clinician has tested whether its answers are right.
 
-| Input | What the pipeline produces |
-|---|---|
-| Symptoms + vitals typed at intake | An emergency-gate decision in under a millisecond; if it matches, a referral and **no model call** |
-| Lab report, ECG, prescription, or wound photo | Image-quality scores, OCR where there is a text layer, and one structured `ClinicalReasoningOutput`: observations · assessment (risk level, qualitative confidence, red flags) · recommendations · patient summary · limitations |
-| A finished assessment | A stored case the clinician signs off (approve / modify / reject with a note), corrects, plans, annotates and attaches documents to, with every change in an append-only history; a referral note; a queue that orders by the gate first, then severity |
+## Try to break it
 
-It does not diagnose, it does not prescribe, and it will not return a dose: a dose or a definitive diagnosis in the model's output fails the safety guard and marks the run degraded. Local accounts (ANM / CHO / MO / admin) gate who can sign off and who can delete a case; the first account created on a machine is always admin.
+Type any symptom and see if the rules catch it. This needs Python 3.12 or newer, and no AI model.
 
-![Clinical workstation](docs/screenshots/workstation.webp)
+```bash
+git clone https://github.com/reshmanth-sai/MediGem.git && cd MediGem
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-api.txt
+python scripts/try_gate.py "chest pain" "drank bleach"
+```
 
----
+```
+CAUGHT      chest pain  ->  call ambulance (R-CARDIAC-01), the AI is never asked
+NOT CAUGHT  drank bleach  ->  no rule fires, it goes on to the AI
+```
+
+Run it with no words after it to keep typing. If you find an emergency it misses, [open an issue](https://github.com/reshmanth-sai/MediGem/issues) with the exact words.
 
 ## How it works
 
 ```mermaid
-flowchart LR
-    A[Intake<br/>symptoms · vitals · image] --> B{Emergency gate<br/>11 rules across 11 categories}
-    B -- match --> R[Referral written<br/>status EMERGENCY_INTERCEPTED]
-    B -- clear --> C[Input processing<br/>quality scores · OCR]
-    C --> D[Prompt composition<br/>per-modality strategy]
-    D --> E[gemma3:4b via Ollama<br/>JSON mode, schema-constrained]
-    E --> F{Validate<br/>schema + safety guard}
-    F -- valid --> G[ClinicalReasoningOutput]
-    F -- dose / diagnosis / empty --> H[DEGRADED<br/>clinician must review]
-    G --> S[(SQLite case store)]
-    R --> S
-    H --> S
-    S --> W[Workstation<br/>queue · case · sign-off]
+flowchart TD
+    A[Symptoms, vitals, photo] --> B{11 emergency rules}
+    B -- match --> R[Refer now<br/>AI is never asked]
+    B -- no match --> C[Read the photo]
+    C --> D[gemma3:4b on this computer]
+    D --> E{Right format?<br/>No doses, no diagnosis?}
+    E -- yes --> F[Assessment]
+    E -- no --> G[Marked DEGRADED]
+    F --> H[Clinician approves, changes or rejects]
+    G --> H
 ```
 
-Three decisions shape the design:
+- **Rules go first** because a confident wrong answer does the most harm in an emergency. Rules can be read, tested and fixed.
+- **The AI has to fit a form.** An answer in the wrong format, or one with a medicine dose or a firm diagnosis, is marked DEGRADED instead of shown as a normal result.
+- **A person decides.** Each case keeps a history of who changed what, and when.
 
-**Rules before the model.** Acute presentations (cardiac, stroke, sepsis, anaphylaxis, obstetric, snakebite, …) are matched by deterministic rules across 11 distinct categories with a synonym table before any inference. A match ends the request: the model is never consulted for a case where a wrong answer is most expensive. Median 0.20 ms (p95 0.22 ms; max 0.89 ms harness, <2.8 ms under logging; target <5.0 ms met cleanly via async queue logging). The product page runs the same rules in the browser, a TypeScript port held to the Python engine by 98 recorded answers, so a visitor can type symptoms and watch the gate decide. The Pipeline Inspector shows a coverage matrix of every rule against phrasings that should and should not fire it, gaps included: 40 of 49 behave as expected today; the rest are the 7 romanised Hindi phrasings (no Hindi synonym table yet) and 2 substring-matching over-fires.
+![A stored case in MediGem: the AI's assessment on the left, and the clinician's buttons to sign off, sign off with changes, or reject on the right](docs/screenshots/results.webp)
 
-**One output contract.** The model must return a Pydantic-validated `ClinicalReasoningOutput`. `requires_human_review` defaults to `true`. A separate `SafetyGuard` runs regex checks for prohibited content (doses, "diagnosed with", certainty claims). Anything that fails is reported as DEGRADED, never passed off as an assessment.
+## Where it fails
 
-**Nothing on screen is invented.** Every number the site shows is either measured by `evaluation/capture_landing_data.py`, read from the API's `/health`, read from the browser, or derived from the case list. Where a feature does not exist (accounts, encryption, audit log), the settings page says so.
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/readme/haemoglobin-dark.svg">
+<img src="docs/readme/haemoglobin-light.svg" width="100%" alt="The lab report says haemoglobin 13.8, inside its normal range of 13.5 to 17.5. The AI said Low Hemoglobin, and that answer passed every check.">
+</picture>
 
----
+**The AI can be wrong and still pass.** This is from the project's own [recorded run](frontend_v2/components/landing/data/capture.json) on a [sample report](sample_data/reports/cbc_lab_report.png). The checks look at format and safety wording. They can't tell whether a statement is true.
 
-## Measured
+**The rules match words, not meaning.**
 
-| Metric | Value | Method |
+| Typed | What happens | Why |
 |---|---|---|
-| Emergency gate, matching case | **0.20 ms** median (0.196 ms), 0.22 ms p95 (max 0.89 ms harness; <2.8 ms under logging) | 5,000 evaluations |
-| End to end, image → validated assessment | **9.1 s** median (9,098 ms; mean 9,239 ms), 7.9–11.4 s | 20 runs × 4 modalities (80 runs) |
-| Schema-valid outputs | **80 / 80**, all `COMPLETED` | every run validated against `ClinicalReasoningOutput` |
-| OCR confidence | 77.5 % | Tesseract mean over the 2 sample documents with a text layer |
+| "vomiting blood", "drank bleach" | Missed | Not in the word list |
+| "child swallowed a battery" | Missed | Not in the word list |
+| "cannot feel my left side" | Missed | A stroke sign, in words the list doesn't have |
+| "seene mein dard" | Missed | There is no Hindi word list yet |
+| "no chest pain" | Ambulance | The rules don't understand "no" |
 
-Apple M5, `gemma3:4b` via Ollama, 2026-09-16. Raw capture: [`frontend_v2/components/landing/data/capture.json`](frontend_v2/components/landing/data/capture.json), parsed against a Zod schema at build time so the product page cannot drift from the backend's shape.
+**Other limits:** handwriting isn't read reliably, patient data isn't encrypted on disk, and it is built for one computer in one clinic. The full list is in [Limitations](docs/LIMITATIONS.md).
 
-**What is not measured:** whether the assessments are clinically *right*. These are mechanical figures (latency, validity). A clinical evaluation would need a labelled set reviewed by a clinician; see [Limitations](#limitations).
+## What was measured
 
-![Stored case with reasoning card and sign-off](docs/screenshots/results.webp)
+| | Result | How |
+|---|---|---|
+| Rules find an emergency | **0.2 ms** (middle value) | 5,000 checks |
+| Photo to finished assessment | **9.1 s** (middle value), 7.9 to 11.4 s | 80 runs: 20 for each of 4 photo types |
+| Answers in the right format | **80 of 80** | The same 80 runs |
+| Answers that are medically right | **Not measured** | Needs clinicians and a labelled set |
 
----
+Measured on an Apple M5 laptop on 16 September 2026. A computer without a graphics chip will be much slower. [How to repeat it](docs/EVALUATION.md).
 
 ## Run it
 
-**API + Ollama, one command:**
+**1. Start the server and the AI.** With [Docker](https://docs.docker.com/get-docker/), from the project folder:
 
 ```bash
-git clone https://github.com/reshmanth-sai/MediGem.git && cd MediGem
 docker compose up
 ```
 
-Pulls `gemma3:4b` on first run (a few GB; the API waits for the pull to finish
-before it starts, so `docker compose up` just takes as long as that download
-does the first time) and serves the API at `http://localhost:8000`. Override
-the model or add an API key with a `.env` file next to `docker-compose.yml`
-(`MODEL_NAME=...`, `MEDIGEM_API_KEY=...`); see the comment at the top of
-[`docker-compose.yml`](docker-compose.yml). The frontend isn't part of this —
-run it separately (below) for hot reload.
-
-**Without Docker**, or to work on the frontend:
-
-Prerequisites: Python 3.10+, Node 20+, [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html), [Ollama](https://ollama.com) with `ollama pull gemma3:4b`.
-
-```bash
-python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-
-# Terminal 1: the pipeline API (FastAPI over the orchestrator)
-uvicorn backend.api.app:app --port 8000        # docs at http://localhost:8000/docs
-
-# Terminal 2: the workstation
-cd frontend_v2 && cp .env.example .env.local && npm install && npm run dev
-```
-
-Open http://localhost:3000 (product page) and http://localhost:3000/workstation. With the API up the ribbon reads **Live queue**; a new intake runs the pipeline and lands on a stored case. Without the API the workstation shows bundled examples, says so, and an intake replays a recorded run. A first visit to `/workstation` in that mode opens a four-step tour (`?tour=1` any time after) pointing at real elements only: the gate-ordered queue, the example the gate intercepted, where a live run would start, and the replay picker that leads to a genuine reasoning card and sign-off.
+The first start downloads the AI model, which is a few GB. After that it works without internet. The server runs at `http://localhost:8000`.
 
 <details>
-<summary>API</summary>
+<summary>Without Docker</summary>
 
-| Route | Purpose |
+Install Python 3.12 or newer, [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) (reads text in photos) and [Ollama](https://ollama.com) (runs the AI). Then:
+
+```bash
+ollama pull gemma3:4b
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-api.txt
+uvicorn backend.api.app:app --port 8000
+```
+
+</details>
+
+**2. Start the app** in a second terminal. This needs Node 20 or newer:
+
+```bash
+cd frontend_v2
+cp .env.example .env.local
+npm ci
+npm run dev
+```
+
+Open http://localhost:3000/workstation. If the server isn't running, the app shows example patients and replays recorded runs, and says so on screen. The live demo works the same way.
+
+**Create the first account straight away.** Until one exists, anyone who can reach the server can use it. The first account is the admin.
+
+<details>
+<summary>Settings</summary>
+
+| Variable | What it does |
 |---|---|
-| `GET /auth/me` | the signed-in user, and whether first-run setup is still pending |
-| `POST /auth/setup` | create the first account (always admin); only works while none exists |
-| `POST /auth/login`, `POST /auth/logout` | cookie session, scrypt-hashed password |
-| `GET /users`, `POST /users`, `POST /users/{id}/deactivate` | admin-only account management |
-| `GET /health` | model, Ollama reachability, gate rule count and latency, case count |
-| `GET /rules` | the emergency rules |
-| `POST /gate/evaluate` | run the gate on a symptom list |
-| `POST /analyze` | multipart: demographics, symptoms, vitals, one image + `image_type`; stores the case, returns the response with `case_id` |
-| `GET /cases`, `GET /cases/{id}` | the store |
-| `POST /cases/{id}/review` | clinician sign-off: `approved` / `modified` / `rejected` + note |
-| `PATCH /cases/{id}/patient` | correct demographics (symptoms, vitals and the assessment stay as recorded) |
-| `PUT /cases/{id}/plan` | the clinician's care plan: next step, urgency, follow-up, note |
-| `POST /cases/{id}/notes` | append a clinician note |
-| `POST /cases/{id}/documents`, `GET …/documents/{doc}` | attach a file to a case and open it later |
-| `GET /cases/{id}/events` | the append-only history: every change with actor and time |
-| `DELETE /cases/{id}` | remove a case, its notes, documents and files |
+| `MODEL_NAME` | AI model to use. Default `gemma3:4b` |
+| `MEDIGEM_DB_PATH` | Where cases are saved. Default `data/medigem.db` |
+| `MEDIGEM_DOCS_DIR` | Where files attached to cases are saved |
+| `MEDIGEM_API_KEY` | If set, `POST /gate/evaluate` needs it as `X-API-Key` |
+| `MEDIGEM_ANALYZE_PER_MINUTE` | Analyses allowed per minute for each client. Default 6 |
+| `MEDIGEM_CORS_ORIGINS` | Extra websites allowed to call the server |
+| `MEDIGEM_COOKIE_SAMESITE` | Set to `none` if the app and server are on different HTTPS addresses |
 
-Every mutation writes an event; the workstation's History tab reads it, with the real signed-in user as the actor. Roles rank ANM, then CHO, then MO, then admin: `/cases/{id}/review` needs CHO or above, `DELETE /cases/{id}` needs MO or above, user management needs admin. Before the first account exists the API is open (there would be no other way in); the moment one is created, every route but `/auth/*` requires a session.
-
-Optional hardening for a public host: `MEDIGEM_API_KEY` (checked as `X-API-Key` on every POST), `MEDIGEM_ANALYZE_PER_MINUTE` (default 6 per client), `MEDIGEM_CORS_ORIGINS`. If the site and the API are on different hosts over HTTPS, set `MEDIGEM_COOKIE_SAMESITE=none` so the session cookie survives cross-site (this implies `Secure`, so it needs real TLS, not just a plain HTTP tunnel). Storage: `MEDIGEM_DB_PATH` for the database (default `data/medigem.db`; `:memory:` for tests) and `MEDIGEM_DOCS_DIR` for files attached to a case after intake. Uploaded intake images are held for one run and deleted; attached documents are kept.
 </details>
 
 <details>
-<summary>Tests and checks</summary>
+<summary>API and roles</summary>
 
-```bash
-# backend: 87 tests (pipeline, gate, safety guard, API, case store, auth, gate parity fixtures)
-MEDIGEM_DB_PATH=:memory: python -m unittest discover -s tests -p "test_*.py"
+With the server running, every route is listed at http://localhost:8000/docs. The main ones:
 
-# frontend: 349 unit tests (including the in-browser gate against the Python engine's answers), type-check, lint, design gate, build
-cd frontend_v2 && npm test && npm run type-check && npm run lint && npm run gate && npm run build:verify
+| Route | What it does |
+|---|---|
+| `POST /gate/evaluate` | Run only the emergency rules |
+| `POST /analyze` | Run everything and save the case |
+| `GET /cases`, `GET /cases/{id}` | Read saved cases |
+| `POST /cases/{id}/review` | Approve, change or reject |
+| `GET /cases/{id}/events` | The history of one case |
 
-# end to end: 27 Playwright checks on desktop and phone against a production build in replay mode,
-# including axe WCAG 2 A/AA on seven routes (the first run caught four contrast failures and a
-# disclosure control that had no button role)
-npm run e2e
+There are four roles, lowest first: ANM (nurse), CHO (community health officer), MO (medical officer) and admin. Reviewing needs CHO or above, deleting needs MO or above, and managing users needs admin.
 
-# with the API and dev server running: signs up the first account, signs out, signs back in,
-# creates a lower-role account and confirms it cannot sign off or delete, then edits a patient,
-# sets a plan, adds a note, attaches a file, checks the history, signs off, exports and deletes
-MEDIGEM_LIVE=1 npm run e2e:live
-```
-
-The design gate (`scripts/slop-gate.mjs`) fails the build on hex colours outside the token files, sub-13 px type, shadows, emoji, numeric AI confidence, and a few other things that made the earlier UI look generated. CI runs all of it on every push.
 </details>
 
----
+<details>
+<summary>Tests</summary>
 
-## Repository
+```bash
+# rules, safety checks, server, accounts
+pip install -r requirements.txt
+MEDIGEM_DB_PATH=:memory: pytest
 
-```
-backend/
-  api/          FastAPI layer: /health /rules /gate /analyze /cases
-  emergency/    deterministic rule gate (rules.json + synonyms)
-  input/        image quality, OCR, PDF text extraction
-  reasoning/    prompt composition, output schema, validator, safety guard
-  pipeline/     orchestration strategies per modality
-  store/        SQLite case store, accounts and sessions (cases.py, users.py)
-  services/     orchestrator (validate → gate → route → pipeline)
-frontend_v2/
-  app/          Next.js routes: product page at /, workstation under /workstation …
-  components/   landing (GSAP, canvas ECG, WebGL document plane) · auth · cases · layout · results
-  lib/          api client, schemas (Zod mirrors of the Python models), mappers, replay, session
-  providers/    CasesProvider, SessionProvider (cookie auth), theme, accessibility
-  e2e/          Playwright against replay mode (no API), in CI
-  e2e-live/     Playwright against a running API: case controls, accounts and roles
-evaluation/     capture_landing_data.py — the script every published figure comes from
-tests/          backend suite
-docs/           architecture, safety, limitations
-Dockerfile, docker-compose.yml   API + Ollama, one command — see Run it above
+# app
+cd frontend_v2
+npm test && npm run type-check && npm run lint && npm run gate && npm run build:verify
+
+# the app in a real browser, on desktop and phone sizes
+npx playwright install chromium
+npm run e2e
 ```
 
----
+Two tests need the AI model and are skipped when it isn't running.
 
-## Decisions worth explaining
+</details>
 
-- **Why a rule gate and not "just prompt it to be careful".** The failure mode of an LLM on an acute case is a plausible, wrong answer. Rules are inspectable and testable (matching, synonyms, priority resolution, benign input, latency are all under test) and the product page shows the real match latency.
-- **Why the workstation refuses to fake a result.** An earlier version computed a risk score in the browser with a heuristic and animated "AI stages" with timers. It once produced `EMERGENCY` with the action "routine ECG within 48 hours". It was removed; without the API, the intake replays a *recorded* run and labels it as such. The pipeline overlay still walks through stages, but the numbers are not invented: each stage waits for that stage's own recorded duration (`lib/replay.ts`), taken from the same capture the product page quotes, so a lab replay's 9-second reasoning stage is 9 seconds because that is what the run actually took, not because it looks convincing.
-- **Why SQLite, no ORM.** One process, one clinic, one file. `sqlite3` from the standard library, a single table, and a `:memory:` mode that makes the test suite hermetic.
-- **Why the API is open until the first account exists, then never again.** A brand-new install has no user to log in as; locking every route from the start would mean nobody could ever get in. So `setup_required` is true exactly until the first account is created, during which the API answers unauthenticated requests as that yet-to-exist admin, and false forever after. No route re-opens once an account exists, including `/analyze` — a live test asserts that directly.
-- **Why the safety guard needed fixing.** Its dosage regex read the haemoglobin value `13.8 g/dL` as the dose "8 g" and marked every lab-report run DEGRADED. Found by re-running the capture at 20 runs per modality; fixed with a negative lookahead for concentrations and a test file of lab values that must pass and doses that must not.
-- **Why the fonts are bundled.** The first build loaded Switzer from Fontshare on every route — an offline product whose UI needed an uplink. `next/font/local` now.
+## Where things are
 
----
+| Folder | What's inside |
+|---|---|
+| [`backend/emergency/`](backend/emergency) | The rules. Start with [`rules.json`](backend/emergency/rules.json) |
+| [`backend/reasoning/`](backend/reasoning) | The AI's instructions, the answer format and the safety check |
+| [`backend/api/`](backend/api), [`backend/store/`](backend/store) | Server, saved cases and accounts |
+| [`frontend_v2/`](frontend_v2) | The app and the website |
+| [`evaluation/`](evaluation) | The script behind the measured numbers |
 
-## Limitations
+More: [Architecture](docs/ARCHITECTURE.md) · [Safety design](docs/SAFETY.md) · [Limitations](docs/LIMITATIONS.md) · [Roadmap](docs/ROADMAP.md) · [Evaluation](docs/EVALUATION.md)
 
-- **Not clinically validated.** No labelled dataset, no clinician agreement study, no outcome data. The measured figures are latency and schema validity only. This is decision *support* for a clinician who decides; it is not a diagnostic device and is not certified as one.
-- **Accounts are minimal.** Username/password over a cookie session, four roles, no password-reset flow in the UI, no login-attempt lockout, one facility. See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for the full list.
-- **One machine.** Single-process API, plain SQLite file, no backup or encryption at rest, no installer. "Offline" means a laptop serving itself over the clinic's own network.
-- **Small model, small gate.** `gemma3:4b` with no clinical fine-tuning; 11 rules across 11 distinct categories with English synonyms. Observations occasionally come back empty; OCR is Tesseract with no preprocessing.
-- **Hardware.** 9 s is an Apple M5 figure. Expect 60–120 s per assessment on a CPU-only laptop.
-
-What I would do next, in order: `docker compose up` so the API and Ollama start with one command; a labelled evaluation set with a clinician; a single-process install (standalone Next build served by the API); Hindi patient summaries. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
-
----
-
-## Docs
-
-[Architecture](docs/ARCHITECTURE.md) · [Safety design](docs/SAFETY.md) · [Limitations](docs/LIMITATIONS.md) · [Roadmap](docs/ROADMAP.md) · [Evaluation](docs/EVALUATION.md)
-
-Apache 2.0. Built with Gemma 3.
+[Apache 2.0](LICENSE). Uses Google's Gemma 3 model, which has [its own terms](https://ai.google.dev/gemma/terms).

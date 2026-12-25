@@ -1,6 +1,7 @@
 """Visual Asset & Vector Architecture Diagram Generator for MediGem Presentation."""
 
 from pathlib import Path
+from typing import List
 from PIL import Image, ImageDraw, ImageFont
 
 EVAL_DIR = Path(__file__).resolve().parent

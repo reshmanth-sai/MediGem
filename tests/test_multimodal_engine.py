@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from pydantic import ValidationError
 
+from backend.ai import GemmaProvider
 from backend.config.constants import ImageType, RiskLevel
 from backend.input import InputType, ProcessedMedicalInput, input_router
 from backend.pipeline import MedicalModality
@@ -28,6 +29,8 @@ from backend.reasoning import (
 )
 from backend.schemas import AnalysisRequest, MedicalImage, PatientInput
 from backend.services import orchestrator
+
+needs_model = unittest.skipUnless(GemmaProvider().is_available(), "needs Ollama running with the model pulled")
 
 
 class TestMultimodalIntelligenceEngine(unittest.TestCase):
@@ -82,6 +85,7 @@ class TestMultimodalIntelligenceEngine(unittest.TestCase):
             reasoning_ctx.completeness = CompletenessLevel.MINIMAL  # type: ignore
 
     # 4. Test End-to-End Orchestration with PDF Lab Report Fixture
+    @needs_model
     def test_end_to_end_lab_report_fixture(self) -> None:
         pt = PatientInput(patient_id="P-FIXTURE-101", age=50, gender="Male", symptoms=["Fatigue"])
         img = MedicalImage(file_path=str(self.report_fixture), image_type=ImageType.REPORT)
@@ -94,6 +98,7 @@ class TestMultimodalIntelligenceEngine(unittest.TestCase):
         self.assertIsNotNone(resp.summary)
 
     # 5. Test End-to-End Orchestration with Wound Image Fixture
+    @needs_model
     def test_end_to_end_wound_fixture(self) -> None:
         pt = PatientInput(patient_id="P-FIXTURE-102", age=35, gender="Female", symptoms=["Wound pain"])
         img = MedicalImage(file_path=str(self.wound_fixture), image_type=ImageType.WOUND)

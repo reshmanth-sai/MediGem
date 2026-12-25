@@ -11,11 +11,16 @@ Read this before drawing any conclusion from the product page's figures.
   `requires_human_review: true` by default and the clinician decides. MediGem
   is not a medical device and is not certified as one.
 - **Small model.** `gemma3:4b` with no clinical fine-tuning. Observations
-  occasionally come back empty; assessments can be generic. Confidence is
+  occasionally come back empty; assessments can be generic. In the
+  recorded lab run it reported "Low Hemoglobin" for 13.8 g/dL when the report's
+  own range is 13.5 to 17.5, and the answer passed every check. Confidence is
   qualitative (low / medium / high) and uncalibrated.
 - **Small gate.** 11 rules across 11 categories with one English synonym
-  table. Symptoms in Hindi or transliterated Hindi do not match. The assistant's
-  free-text symptom extraction is a substring list.
+  table. Symptoms in Hindi or transliterated Hindi do not match.
+  Plain English gets past it too: "my chest feels heavy", "vomiting blood",
+  "drank bleach", "child swallowed a battery" and "cannot feel my left side"
+  fire no rule and go on to the model. `tests/test_readme_claims.py` pins these.
+  The assistant's free-text symptom extraction is a substring list.
 - **Gate matching is substring, both ways.** A symptom matches a rule term if
   either contains the other, so it has no idea of negation ("no chest pain"
   trips the cardiac rule) and a one-letter input like "a" trips all eleven
